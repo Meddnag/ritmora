@@ -11,6 +11,7 @@ from . import redes as R
 
 PORTA = 47321
 PEDACO_MAX = 8 * 1024 * 1024
+PEDIDO_VALIDADE = 10 * 60  # página pedida e não aberta em 10 min é descartada (não abre de surpresa depois)
 STATUS_VISIVEIS = ("na_hora", "aprovado", "erro")
 
 
@@ -60,16 +61,19 @@ class Ponte:
         return time.time() - self.visto.get(cid, 0) < segundos
 
     def abrir(self, cid, url):
-        """Pede à extensão do canal para abrir a página no navegador (e perfil) onde ela está instalada."""
+        """Pede à extensão do canal para abrir a página no navegador (e perfil) onde ela está instalada.
+        Se a extensão ainda não estiver conectada, o pedido espera (até PEDIDO_VALIDADE) até ela perguntar."""
         with self.cond:
-            self.pedidos.setdefault(cid, []).append(url)
+            fila = [(u, t) for u, t in self.pedidos.get(cid, []) if u != url]
+            self.pedidos[cid] = fila + [(url, time.time())]
             self.cond.notify_all()
 
     def _esperar_pedidos(self, cid, segundos=20):
         with self.cond:
             self.cond.wait_for(lambda: bool(self.pedidos.get(cid)), timeout=segundos)
-            urls, self.pedidos[cid] = self.pedidos.get(cid, []), []
-        return urls
+            fila, self.pedidos[cid] = self.pedidos.get(cid, []), []
+        agora = time.time()
+        return [u for u, t in fila if agora - t < PEDIDO_VALIDADE]
 
     def iniciar(self):
         ponte = self

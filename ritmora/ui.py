@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, 
                                QListWidgetItem, QLineEdit, QPlainTextEdit, QDateTimeEdit, QRadioButton, QButtonGroup, QComboBox,
                                QFileDialog, QMessageBox, QDialog, QFormLayout, QSpinBox, QSystemTrayIcon, QMenu, QFrame,
                                QInputDialog, QDialogButtonBox, QTimeEdit, QStackedWidget, QSplitter, QSizePolicy)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 
@@ -1192,28 +1193,25 @@ class Janela(QMainWindow):
             self.enviar_api(p)
             return
         self.ponte.ativo = p["id"]
-        copiar = lambda s: QGuiApplication.clipboard().setText(s)
-        if self.ponte.extensao_ativa(cc["id"]):
-            # abre no navegador onde a extensão está (e no perfil logado nela), não no navegador padrão
-            copiar(R.texto_para_copiar(p))
-            self.ponte.abrir(cc["id"], R.PAGINA_ENVIO[p["rede"]])
-            self.db.atualizar(p["id"], "Envio preparado: página aberta pela extensão e legenda copiada", status="na_hora")
-            self.recarregar()
-            QMessageBox.information(self, "Envio preparado",
-                                    f"Abri a página de envio do {N.NOMES_REDE[p['rede']]} no navegador onde está a extensão Ritmora Ajudante "
-                                    f"com a chave de “{cc['nome']}” "
-                                    "e copiei a legenda.\n\nUse o painel do Ritmora na página: anexa o vídeo, preenche os textos e marca "
-                                    "as declarações. Você confere, publica e clica em “Já publiquei”.")
-            return
-        R.assistido(p, copiar, cc.get("navegador", NAV.PADRAO))
-        self.db.atualizar(p["id"], "Envio preparado: página aberta e legenda copiada", status="na_hora")
+        # A página de envio abre SÓ no navegador (e perfil) onde está a extensão com a chave deste canal.
+        # O Ritmora nunca abre outro navegador: se a extensão não estiver conectada, o pedido espera por ela.
+        QGuiApplication.clipboard().setText(R.texto_para_copiar(p))
+        self.ponte.abrir(cc["id"], R.PAGINA_ENVIO[p["rede"]])
+        conectada = self.ponte.extensao_ativa(cc["id"])
+        self.db.atualizar(p["id"], "Envio preparado: página pedida à extensão e legenda copiada", status="na_hora")
         self.recarregar()
-        QMessageBox.information(self, "Envio preparado",
-                                f"Abri a página de envio do {N.NOMES_REDE[p['rede']]}, copiei a legenda (cole com Ctrl+V) e selecionei o vídeo "
-                                "no Explorer.\n\nSe a extensão Ritmora Ajudante estiver instalada, use o painel dela na página: anexa o vídeo, preenche "
-                                "os textos e marca as declarações; você confere e publica e clica em “Já publiquei”. Sem ela, marque "
-                                "as mesmas declarações que marcou aqui, publique e clique em "
-                                "“Publicado”.")
+        rede = N.NOMES_REDE[p["rede"]]
+        if conectada:
+            QMessageBox.information(self, "Envio preparado",
+                                    f"Abri a página de envio do {rede} no navegador onde está a extensão Ritmora Ajudante "
+                                    f"com a chave de “{cc['nome']}” e copiei a legenda.\n\nUse o painel do Ritmora na página: "
+                                    "anexa o vídeo, preenche os textos e marca as declarações. Você confere, publica e clica em “Já publiquei”.")
+        else:
+            QMessageBox.information(self, "Abra o navegador da extensão",
+                                    f"A extensão Ritmora Ajudante com a chave de “{cc['nome']}” não está conectada agora, "
+                                    "então não abri nenhum navegador.\n\nAbra o navegador (e o perfil) onde ela está instalada: "
+                                    f"a página de envio do {rede} abre lá sozinha em até 30 segundos. O pedido vale por 10 minutos.\n\n"
+                                    "A legenda já está copiada.")
 
     def enviar_api(self, p):
         self.db.atualizar(p["id"], "Enviando para o YouTube pela API…")
@@ -1296,6 +1294,28 @@ def main():
     definir_destaque(N.carregar_cfg().get("tema", "cobalto"))
     app.setStyleSheet(estilo())
     app.setFont(QFont("Segoe UI", 10))
+    # Um Ritmora só: um segundo não conseguiria falar com a extensão (a porta já é do primeiro).
+    # Se já houver um aberto (mesmo só na bandeja), ele vem para a frente e este fecha.
+    nome = "ritmora-" + os.path.normcase(N.pasta_base()).replace("\\", "/").replace(":", "")
+    ja = QLocalSocket()
+    ja.connectToServer(nome)
+    if ja.waitForConnected(500):
+        ja.write(b"mostrar")
+        ja.waitForBytesWritten(500)
+        ja.disconnectFromServer()
+        return
+    QLocalServer.removeServer(nome)
+    unico = QLocalServer()
+    unico.listen(nome)
     j = Janela()
+
+    def trazer():
+        con = unico.nextPendingConnection()
+        if con:
+            con.deleteLater()
+        j.showNormal()
+        j.raise_()
+        j.activateWindow()
+    unico.newConnection.connect(trazer)
     j.show()
     sys.exit(app.exec())
